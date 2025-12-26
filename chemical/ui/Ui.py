@@ -13,19 +13,16 @@ llm = ChatOpenRouter(api_key=apikey, model=model, base_url=url)
 
 extend_system_message = """
 1.请始终使用中文进行回答
-2.在碰到你无法确定的事情或需要用户帮助时，请调用相关工具请求用户帮助
 """
 
-# 全局变量用于存储当前任务的日志
-current_logs = []
+import asyncio
 
-async def run_browser_task_sync(
+async def run_browser_task_streaming(
         task: str,
         progress=gr.Progress()
-) -> tuple[str, str]:
-    """执行浏览器任务并实时输出进度"""
-    global current_logs
-    current_logs = []  # 重置日志
+):
+    """执行浏览器任务并实时流式输出日志"""
+    all_logs = []
 
     try:
         print('task', task)
@@ -65,7 +62,7 @@ async def run_browser_task_sync(
                     params = action_data.get(action_name, {})
                     step_log += f"  {i}. {action_name}: {params}\n"
 
-            current_logs.append(step_log)
+            all_logs.append(step_log)
 
             # 使用 progress 更新进度
             progress(step_num / 100, desc=f"Step {step_num}")
@@ -76,7 +73,12 @@ async def run_browser_task_sync(
             final_log = f"\n{'='*60}\n"
             final_log += "✅ 任务完成!\n"
             final_log += f"{'='*60}\n"
-            current_logs.append(final_log)
+            all_logs.append(final_log)
+
+        # 初始化日志
+        init_log = f"🚀 开始执行任务: {task}\n"
+        all_logs.append(init_log)
+        yield "\n".join(all_logs), ""
 
         agent = Agent(
             task=task,
@@ -86,22 +88,29 @@ async def run_browser_task_sync(
             register_done_callback=on_done
         )
 
-        # 初始化日志
-        init_log = f"🚀 开始执行任务: {task}\n"
-        current_logs.append(init_log)
+        # 创建任务
+        agent_task = asyncio.create_task(agent.run())
 
-        result = await agent.run()
+        # 轮询日志更新
+        last_log_count = len(all_logs)
+        while not agent_task.done():
+            await asyncio.sleep(0.5)  # 每0.5秒检查一次
+            if len(all_logs) > last_log_count:
+                last_log_count = len(all_logs)
+                yield "\n".join(all_logs), ""
 
+        # 获取最终结果
+        result = await agent_task
         print('最终结果:', str(result.final_result()))
         final_result = str(result.final_result())
 
         # 返回完整日志和最终结果
-        return "\n".join(current_logs), final_result
+        yield "\n".join(all_logs), final_result
 
     except Exception as e:
         error_log = f"\n❌ 错误: {str(e)}\n"
-        current_logs.append(error_log)
-        return "\n".join(current_logs), f'Error: {str(e)}'
+        all_logs.append(error_log)
+        yield "\n".join(all_logs), f'Error: {str(e)}'
 
 
 def create_ui():
@@ -144,9 +153,9 @@ def create_ui():
                     interactive=False
                 )
 
-        # 绑定事件
+        # 绑定事件 - 使用流式输出
         submit_btn.click(
-            fn=run_browser_task_sync,
+            fn=run_browser_task_streaming,
             inputs=[task],
             outputs=[log_output, result_output],
         )
